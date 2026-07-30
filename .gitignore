@@ -1,0 +1,11 @@
+# Agent tooling installed via `npx skills add` — reinstallable, not project code
+.agents/
+.claude/
+skills-lock.json
+
+# Editor
+.vscode/
+
+# OS
+Thumbs.db
+.DS_Store

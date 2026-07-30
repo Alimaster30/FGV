@@ -626,27 +626,43 @@ class Renderer {
                 ranker: 'network-simplex',
                 padding: 40,
                 fit: true,
-                animate: true,
-                animationDuration: 400,
+                animate: !Renderer.reducedMotion,
+                animationDuration: 300,
             },
             minZoom: 0.2,
             maxZoom: 3,
             wheelSensitivity: 0.3,
         });
 
-        // Staggered fade-in animation
-        this.cy.nodes().forEach((node, i) => {
-            node.style('opacity', 0);
-            setTimeout(() => {
-                node.animate({ style: { opacity: 1 }, duration: 250 });
-            }, i * 40);
+        // Hover feedback: the canvas is interactive, so it should say so.
+        this.cy.on('mouseover', 'node, edge', (e) => {
+            e.target.addClass('hover');
+            this.cy.container().style.cursor = 'pointer';
         });
-        this.cy.edges().forEach((edge, i) => {
-            edge.style('opacity', 0);
-            setTimeout(() => {
-                edge.animate({ style: { opacity: 1 }, duration: 250 });
-            }, i * 30 + 150);
+        this.cy.on('mouseout', 'node, edge', (e) => {
+            e.target.removeClass('hover');
+            this.cy.container().style.cursor = '';
         });
+
+        if (Renderer.reducedMotion) return;
+
+        // Staggered reveal follows the graph's own reading order: nodes settle,
+        // then the edges that connect them. Driven by the stylesheet's opacity
+        // transition — cy.animate() on opacity is a no-op in cytoscape 3.28.
+        const nodes = this.cy.nodes();
+        const edges = this.cy.edges();
+        this.cy.elements().style('opacity', 0);
+
+        nodes.forEach((node, i) => setTimeout(() => node.style('opacity', 1), i * 30));
+        edges.forEach((edge, i) => setTimeout(() => edge.style('opacity', 1), i * 24 + 120));
+
+        // The graph must never be left invisible if timers are throttled
+        // (background tab, headless render). Sweep everything visible at the end.
+        const settled = nodes.length * 30 + edges.length * 24 + 500;
+        clearTimeout(this._revealGuard);
+        this._revealGuard = setTimeout(() => {
+            if (this.cy) this.cy.elements().style('opacity', 1);
+        }, settled);
     }
 
     updateTheme() {
@@ -655,26 +671,58 @@ class Renderer {
         }
     }
 
+    /**
+     * Single source of truth for graph colour. Shared by the live canvas and
+     * both exporters so a PNG/SVG always matches what is on screen.
+     * Hues are the app's semantic set: green = terminal, blue = process,
+     * amber = decision. Nothing else in the UI is allowed to use them.
+     */
+    static palette(isDark) {
+        return isDark ? {
+            canvasBg:   '#0e1013',
+            terminalBg: '#0f2a20', terminalBorder: '#34d399', terminalText: '#86efc5',
+            processBg:  '#131f33', processBorder:  '#60a5fa', processText:  '#a8cbfb',
+            decisionBg: '#2a2010', decisionBorder: '#fbbf24', decisionText: '#f5d383',
+            junctionBg: '#343941', junctionBorder: '#4b515b',
+            edgeLine:   '#4b515b', edgeTextBg:     '#0e1013', edgeText:     '#a8aeb9',
+            trueColor:  '#4ade80', falseColor:     '#f87171',
+        } : {
+            canvasBg:   '#f7f8fa',
+            terminalBg: '#e8f5ef', terminalBorder: '#059669', terminalText: '#04503a',
+            processBg:  '#e9eef8', processBorder:  '#2563eb', processText:  '#17325f',
+            decisionBg: '#fbf1e0', decisionBorder: '#d97706', decisionText: '#6b3d05',
+            junctionBg: '#cdd1d9', junctionBorder: '#9aa1ad',
+            edgeLine:   '#9aa1ad', edgeTextBg:     '#f7f8fa', edgeText:     '#4a4f58',
+            trueColor:  '#16a34a', falseColor:     '#dc2626',
+        };
+    }
+
+    // Cytoscape rejects quoted family names and CSS-wide generics like
+    // system-ui, silently falling back to Helvetica. Keep these unquoted.
+    static get uiFont()   { return 'Geist, sans-serif'; }
+    static get monoFont() { return 'Geist Mono, monospace'; }
+
+    static get reducedMotion() {
+        return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+
     _getStyle() {
         const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
         
-        const colors = isDark ? {
-            terminalBg: '#0d3320', terminalBorder: '#10b981', terminalText: '#6ee7b7',
-            processBg: '#0c1e36', processBorder: '#3b82f6', processText: '#93c5fd',
-            decisionBg: '#2d1a00', decisionBorder: '#f59e0b', decisionText: '#fcd34d',
-            junctionBg: '#334155', junctionBorder: '#475569',
-            edgeLine: '#475569', edgeTextBg: '#111218', edgeText: '#94a3b8',
-            trueColor: '#4ade80', falseColor: '#f87171'
-        } : {
-            terminalBg: '#d1fae5', terminalBorder: '#10b981', terminalText: '#065f46',
-            processBg: '#dbeafe', processBorder: '#3b82f6', processText: '#1e3a8a',
-            decisionBg: '#fef3c7', decisionBorder: '#f59e0b', decisionText: '#78350f',
-            junctionBg: '#cbd5e1', junctionBorder: '#64748b',
-            edgeLine: '#94a3b8', edgeTextBg: '#ffffff', edgeText: '#475569',
-            trueColor: '#22c55e', falseColor: '#ef4444'
-        };
+        const colors = Renderer.palette(isDark);
+
+        const revealMs = Renderer.reducedMotion ? 0 : 220;
 
         return [
+            // -- Reveal transition (drives the staggered entrance) --
+            {
+                selector: 'node, edge',
+                style: {
+                    'transition-property': 'opacity',
+                    'transition-duration': `${revealMs}ms`,
+                    'transition-timing-function': 'ease-out',
+                }
+            },
             // -- Terminal nodes (START / END) --
             {
                 selector: 'node[nodeType="terminal"]',
@@ -682,16 +730,16 @@ class Renderer {
                     'shape': 'round-rectangle',
                     'background-color': colors.terminalBg,
                     'border-color': colors.terminalBorder,
-                    'border-width': 2.5,
+                    'border-width': 1.5,
                     'label': 'data(label)',
                     'text-valign': 'center',
                     'text-halign': 'center',
                     'color': colors.terminalText,
-                    'font-size': 14,
-                    'font-weight': 700,
-                    'font-family': "'Inter', sans-serif",
-                    'width': 100,
-                    'height': 40,
+                    'font-size': 12,
+                    'font-weight': 600,
+                    'font-family': Renderer.uiFont,
+                    'width': 92,
+                    'height': 34,
                     'text-margin-y': 0,
                 }
             },
@@ -702,13 +750,13 @@ class Renderer {
                     'shape': 'round-rectangle',
                     'background-color': colors.processBg,
                     'border-color': colors.processBorder,
-                    'border-width': 2,
+                    'border-width': 1.5,
                     'label': 'data(label)',
                     'text-valign': 'center',
                     'text-halign': 'center',
                     'color': colors.processText,
                     'font-size': 12,
-                    'font-family': "'JetBrains Mono', monospace",
+                    'font-family': Renderer.monoFont,
                     'width': 'label',
                     'height': 'label',
                     'padding': 16,
@@ -723,13 +771,13 @@ class Renderer {
                     'shape': 'diamond',
                     'background-color': colors.decisionBg,
                     'border-color': colors.decisionBorder,
-                    'border-width': 2.5,
+                    'border-width': 1.5,
                     'label': 'data(label)',
                     'text-valign': 'center',
                     'text-halign': 'center',
                     'color': colors.decisionText,
                     'font-size': 12,
-                    'font-family': "'JetBrains Mono', monospace",
+                    'font-family': Renderer.monoFont,
                     'font-weight': 500,
                     'width': 'label',
                     'height': 'label',
@@ -755,20 +803,20 @@ class Renderer {
             {
                 selector: 'edge',
                 style: {
-                    'width': 2,
+                    'width': 1.5,
                     'line-color': colors.edgeLine,
                     'target-arrow-color': colors.edgeLine,
                     'target-arrow-shape': 'triangle',
-                    'arrow-scale': 1.1,
+                    'arrow-scale': 1,
                     'curve-style': 'bezier',
                     'label': 'data(label)',
-                    'font-size': 11,
-                    'font-weight': 600,
-                    'font-family': "'Inter', sans-serif",
+                    'font-size': 10,
+                    'font-weight': 500,
+                    'font-family': Renderer.uiFont,
                     'color': colors.edgeText,
                     'text-background-color': colors.edgeTextBg,
-                    'text-background-opacity': 0.85,
-                    'text-background-padding': '4px',
+                    'text-background-opacity': 0.92,
+                    'text-background-padding': '3px',
                     'text-background-shape': 'roundrectangle',
                     'text-rotation': 'autorotate',
                 }
@@ -791,15 +839,29 @@ class Renderer {
                     'color': colors.falseColor,
                 }
             },
-            // -- Hover effects --
+            // -- Interaction states --
+            {
+                selector: 'node.hover',
+                style: {
+                    'border-width': 2.5,
+                    'overlay-color': colors.edgeText,
+                    'overlay-opacity': 0.05,
+                    'overlay-padding': 4,
+                }
+            },
             {
                 selector: 'node:active',
-                style: { 'overlay-opacity': 0.08 }
+                style: { 'overlay-opacity': 0.12, 'overlay-color': colors.edgeText }
+            },
+            {
+                selector: 'edge.hover',
+                style: { 'width': 2.5 }
             },
         ];
     }
 
     clear() {
+        clearTimeout(this._revealGuard);
         if (this.cy) { this.cy.destroy(); this.cy = null; }
     }
 
@@ -814,8 +876,8 @@ class Renderer {
     exportPNG() {
         if (!this.cy) return null;
         const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        const bgColor = isDark ? '#111218' : '#f8fafc';
-        return this.cy.png({ output: 'blob', bg: bgColor, scale: 2.5, full: true });
+        const c = Renderer.palette(isDark);
+        return this.cy.png({ output: 'blob', bg: c.canvasBg, scale: 2.5, full: true });
     }
 
     exportSVG() {
@@ -830,14 +892,18 @@ class Renderer {
 
         const esc = (s) => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
+        // Export follows the active theme; a light-mode graph must not export dark.
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        const c = Renderer.palette(isDark);
+
         let svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-<style>text{font-family:'Inter',sans-serif}text.mono{font-family:'JetBrains Mono',monospace}</style>
-<rect width="100%" height="100%" fill="#111218"/>
+<style>text{font-family:'Geist',system-ui,sans-serif}text.mono{font-family:'Geist Mono',ui-monospace,monospace}</style>
+<rect width="100%" height="100%" fill="${c.canvasBg}"/>
 <defs>
-  <marker id="ah" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#475569"/></marker>
-  <marker id="aht" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#22c55e"/></marker>
-  <marker id="ahf" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#ef4444"/></marker>
+  <marker id="ah" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="${c.edgeLine}"/></marker>
+  <marker id="aht" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="${c.trueColor}"/></marker>
+  <marker id="ahf" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="${c.falseColor}"/></marker>
 </defs>\n`;
 
         // Draw edges
@@ -845,17 +911,17 @@ class Renderer {
             const sp = edge.source().position();
             const tp = edge.target().position();
             const label = edge.data('label') || '';
-            let color = '#475569', marker = 'ah';
-            if (label === 'True') { color = '#22c55e'; marker = 'aht'; }
-            else if (label === 'False') { color = '#ef4444'; marker = 'ahf'; }
+            let color = c.edgeLine, marker = 'ah';
+            if (label === 'True') { color = c.trueColor; marker = 'aht'; }
+            else if (label === 'False') { color = c.falseColor; marker = 'ahf'; }
 
             const x1 = sp.x + ox, y1 = sp.y + oy, x2 = tp.x + ox, y2 = tp.y + oy;
-            svg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="2" marker-end="url(#${marker})"/>\n`;
+            svg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="1.5" marker-end="url(#${marker})"/>\n`;
             if (label) {
                 const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-                const lblColor = label === 'True' ? '#4ade80' : label === 'False' ? '#f87171' : '#94a3b8';
-                svg += `<rect x="${mx-20}" y="${my-11}" width="40" height="16" rx="4" fill="#111218" opacity="0.85"/>\n`;
-                svg += `<text x="${mx}" y="${my}" text-anchor="middle" fill="${lblColor}" font-size="11" font-weight="600">${esc(label)}</text>\n`;
+                const lblColor = label === 'True' ? c.trueColor : label === 'False' ? c.falseColor : c.edgeText;
+                svg += `<rect x="${mx-18}" y="${my-10}" width="36" height="15" rx="3" fill="${c.edgeTextBg}" opacity="0.92"/>\n`;
+                svg += `<text x="${mx}" y="${my}" text-anchor="middle" fill="${lblColor}" font-size="10" font-weight="500">${esc(label)}</text>\n`;
             }
         });
 
@@ -868,16 +934,16 @@ class Renderer {
             const nt = node.data('nodeType');
 
             if (nt === 'terminal') {
-                svg += `<rect x="${x - w/2}" y="${y - h/2}" width="${w}" height="${h}" rx="12" fill="#0d3320" stroke="#10b981" stroke-width="2.5"/>\n`;
-                svg += `<text x="${x}" y="${y + 5}" text-anchor="middle" fill="#6ee7b7" font-size="14" font-weight="700">${esc(label)}</text>\n`;
+                svg += `<rect x="${x - w/2}" y="${y - h/2}" width="${w}" height="${h}" rx="10" fill="${c.terminalBg}" stroke="${c.terminalBorder}" stroke-width="1.5"/>\n`;
+                svg += `<text x="${x}" y="${y + 4}" text-anchor="middle" fill="${c.terminalText}" font-size="12" font-weight="600" letter-spacing="0.6">${esc(label)}</text>\n`;
             } else if (nt === 'process') {
-                svg += `<rect x="${x - w/2}" y="${y - h/2}" width="${w}" height="${h}" rx="8" fill="#0c1e36" stroke="#3b82f6" stroke-width="2"/>\n`;
-                svg += `<text x="${x}" y="${y + 4}" text-anchor="middle" fill="#93c5fd" font-size="12" class="mono">${esc(label)}</text>\n`;
+                svg += `<rect x="${x - w/2}" y="${y - h/2}" width="${w}" height="${h}" rx="6" fill="${c.processBg}" stroke="${c.processBorder}" stroke-width="1.5"/>\n`;
+                svg += `<text x="${x}" y="${y + 4}" text-anchor="middle" fill="${c.processText}" font-size="12" class="mono">${esc(label)}</text>\n`;
             } else if (nt === 'decision') {
-                svg += `<polygon points="${x},${y - h/2} ${x + w/2},${y} ${x},${y + h/2} ${x - w/2},${y}" fill="#2d1a00" stroke="#f59e0b" stroke-width="2.5"/>\n`;
-                svg += `<text x="${x}" y="${y + 4}" text-anchor="middle" fill="#fcd34d" font-size="12" font-weight="500" class="mono">${esc(label)}</text>\n`;
+                svg += `<polygon points="${x},${y - h/2} ${x + w/2},${y} ${x},${y + h/2} ${x - w/2},${y}" fill="${c.decisionBg}" stroke="${c.decisionBorder}" stroke-width="1.5"/>\n`;
+                svg += `<text x="${x}" y="${y + 4}" text-anchor="middle" fill="${c.decisionText}" font-size="12" font-weight="500" class="mono">${esc(label)}</text>\n`;
             } else if (nt === 'junction') {
-                svg += `<circle cx="${x}" cy="${y}" r="5" fill="#334155" stroke="#475569" stroke-width="1"/>\n`;
+                svg += `<circle cx="${x}" cy="${y}" r="5" fill="${c.junctionBg}" stroke="${c.junctionBorder}" stroke-width="1"/>\n`;
             }
         });
 
@@ -1008,6 +1074,7 @@ class App {
         this.zoomInBtn    = document.getElementById('zoomInBtn');
         this.zoomOutBtn   = document.getElementById('zoomOutBtn');
         this.fitBtn       = document.getElementById('fitBtn');
+        this.statusBar    = document.getElementById('statusBar');
         this.statusDot    = document.getElementById('statusDot');
         this.statusText   = document.getElementById('statusText');
         this.helpToggle   = document.getElementById('helpToggle');
@@ -1047,8 +1114,9 @@ class App {
 
         // Help toggle
         this.helpToggle.addEventListener('click', () => {
-            this.helpPanel.classList.toggle('open');
-            this.helpToggle.classList.toggle('active');
+            const open = this.helpPanel.classList.toggle('open');
+            this.helpToggle.classList.toggle('active', open);
+            this.helpToggle.setAttribute('aria-expanded', String(open));
         });
 
         // Editor events
@@ -1155,22 +1223,25 @@ class App {
         
         const spans = this.lineNumbers.querySelectorAll('span');
         spans.forEach((span, idx) => {
-            if (idx === lineIndex) {
-                span.classList.add('active');
-            } else {
-                span.classList.remove('active');
-            }
+            span.classList.toggle('active', idx === lineIndex);
         });
-        
+
         if (this.activeLineBg) {
+            // Measured, not hard-coded: the highlight tracks whatever the
+            // stylesheet sets for editor font-size / line-height / padding.
+            const cs = getComputedStyle(this.editor);
+            const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.65;
+            const padTop = parseFloat(cs.paddingTop) || 0;
             this.activeLineBg.style.display = 'block';
-            this.activeLineBg.style.top = `calc(16px + ${lineIndex * 23.1}px)`;
+            this.activeLineBg.style.height = `${lh}px`;
+            this.activeLineBg.style.top = `${padTop + lineIndex * lh}px`;
         }
     }
 
     _setStatus(msg, type) {
         this.statusText.textContent = msg;
         this.statusDot.className = 'status-dot ' + (type || 'ready');
+        this.statusBar?.classList.toggle('error', type === 'error');
     }
 
     _exportPNG() {
@@ -1242,7 +1313,10 @@ class ThemeManager {
         this.sunIcon = document.getElementById('sunIcon');
         this.moonIcon = document.getElementById('moonIcon');
         
-        this.currentTheme = localStorage.getItem('cfg_theme') || 'light';
+        // Respect the OS preference until the user makes an explicit choice.
+        const stored = localStorage.getItem('cfg_theme');
+        this.currentTheme = stored
+            || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
         this.applyTheme(this.currentTheme);
         
         if (this.themeToggleBtn) {
@@ -1257,14 +1331,19 @@ class ThemeManager {
     }
     
     applyTheme(theme) {
-        if (theme === 'dark') {
-            document.documentElement.setAttribute('data-theme', 'dark');
-            if (this.sunIcon) this.sunIcon.style.display = 'block';
-            if (this.moonIcon) this.moonIcon.style.display = 'none';
-        } else {
-            document.documentElement.removeAttribute('data-theme');
-            if (this.sunIcon) this.sunIcon.style.display = 'none';
-            if (this.moonIcon) this.moonIcon.style.display = 'block';
+        const dark = theme === 'dark';
+        if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+        else document.documentElement.removeAttribute('data-theme');
+
+        // `el.hidden = x` is an HTMLElement-only IDL property; on SVG elements it
+        // silently becomes a JS expando. Toggle the real attribute instead.
+        if (this.sunIcon)  this.sunIcon.toggleAttribute('hidden', !dark);
+        if (this.moonIcon) this.moonIcon.toggleAttribute('hidden', dark);
+
+        if (this.themeToggleBtn) {
+            const label = `Switch to ${dark ? 'light' : 'dark'} theme`;
+            this.themeToggleBtn.setAttribute('aria-label', label);
+            this.themeToggleBtn.setAttribute('title', label);
         }
         if (this.renderer) {
             this.renderer.updateTheme();
